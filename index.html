@@ -1,0 +1,2488 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StudyFlow 個人學習管理系統</title>
+  <!-- 載入 Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- 載入 React 與 ReactDOM (UMD 生產版本) -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- 載入 Babel Standalone 以便在瀏覽器直接編譯 JSX/TSX -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- 載入 Lucide 圖示庫 -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Google Fonts: Inter & Noto Sans TC -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --bg-canvas: #FFFFFF;
+      --bg-surface: #FFFFFF;
+      --bg-muted: #F6F5F8;
+      --border-subtle: #17161E;
+      --border-soft: #E2E0E8;
+      --text-primary: #17161E;
+      --text-secondary: #3F3D4B;
+      --text-muted: #7C7989;
+      --accent-primary: #17161E;
+      --accent-primary-fg: #FFFFFF;
+      --accent-primary-soft: #F2F1F6;
+      --accent-secondary: #F4A261;
+      --accent-secondary-fg: #17161E;
+      --accent-secondary-soft: #FFF1E5;
+      --ink-shadow: 0 3px 0 #17161E;
+      --ink-shadow-sm: 0 2px 0 #17161E;
+    }
+
+    .dark {
+      --bg-canvas: #17161E;
+      --bg-surface: #1F1E28;
+      --bg-muted: #292734;
+      --border-subtle: #F7F6FA;
+      --border-soft: #363444;
+      --text-primary: #FFFFFF;
+      --text-secondary: #D8D6E2;
+      --text-muted: #9A97A8;
+      --accent-primary: #FFFFFF;
+      --accent-primary-fg: #17161E;
+      --accent-primary-soft: #2D2B3A;
+      --accent-secondary: #F4A261;
+      --accent-secondary-fg: #17161E;
+      --accent-secondary-soft: rgba(244, 162, 97, 0.2);
+      --ink-shadow: 0 3px 0 rgba(255, 255, 255, 0.85);
+      --ink-shadow-sm: 0 2px 0 rgba(255, 255, 255, 0.85);
+    }
+
+    body {
+      font-family: 'Inter', 'Noto Sans TC', -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      transition: background-color 0.25s ease, color 0.25s ease;
+      margin: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useContext, createContext, useMemo, useRef } = React;
+
+    // ============================================================================
+    // 0. 通用 Lucide SVG 圖示包裝器 (單一 HTML 檔直接渲染精準向量圖示)
+    // ============================================================================
+    const Icon = ({ name, className = 'h-4 w-4', style }) => {
+      const ref = useRef(null);
+      useEffect(() => {
+        if (!ref.current || !window.lucide) return;
+        ref.current.innerHTML = `<i data-lucide="${name}"></i>`;
+        window.lucide.createIcons({
+          root: ref.current,
+          attrs: { class: className },
+        });
+      }, [name, className]);
+      return <span ref={ref} className="inline-flex items-center justify-center shrink-0" style={style} />;
+    };
+
+    // ============================================================================
+    // 1. 持久化儲存層 (StorageService - localStorage 統一封裝)
+    // ============================================================================
+    const STORAGE_KEYS = {
+      THEME: 'studyflow_theme_v1',
+      SUBJECTS: 'studyflow_subjects_v1',
+      TASKS: 'studyflow_tasks_v1',
+      NOTES: 'studyflow_notes_v1',
+      STUDY_RECORDS: 'studyflow_records_v1',
+    };
+
+    const StorageService = {
+      get(key, fallback) {
+        try {
+          const raw = window.localStorage.getItem(key);
+          if (!raw) return fallback;
+          return JSON.parse(raw);
+        } catch {
+          return fallback;
+        }
+      },
+      set(key, value) {
+        try {
+          window.localStorage.setItem(key, JSON.stringify(value));
+        } catch {
+          // 忽略瀏覽器隱私模式或配額錯誤
+        }
+      },
+      remove(key) {
+        try {
+          window.localStorage.removeItem(key);
+        } catch {
+          // 忽略錯誤
+        }
+      },
+    };
+
+    const getTodayKey = () => {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    };
+
+    // ============================================================================
+    // 2. 預設種子資料 (Seed Data)
+    // ============================================================================
+    const INITIAL_SUBJECTS = [
+      { id: 'sub-1', name: '資料結構與演算法', code: 'CS201', color: 'violet' },
+      { id: 'sub-2', name: '總體經濟學', code: 'ECON102', color: 'sky' },
+      { id: 'sub-3', name: '英文學術寫作', code: 'ENG305', color: 'emerald' },
+    ];
+
+    const INITIAL_TASKS = [
+      {
+        id: 'task-1',
+        subjectId: 'sub-1',
+        title: '複習二元搜尋樹 (BST) 刪除節點演算法',
+        isCompleted: false,
+        priority: 'high',
+        dueDate: '2026-12-08',
+        estimatedPomodoros: 3,
+        completedPomodoros: 1,
+        createdAt: '2026-12-07',
+      },
+      {
+        id: 'task-2',
+        subjectId: 'sub-2',
+        title: '整理 IS-LM 模型與貨幣政策分析圖表',
+        isCompleted: false,
+        priority: 'medium',
+        dueDate: '2026-12-09',
+        estimatedPomodoros: 2,
+        completedPomodoros: 1,
+        createdAt: '2026-12-07',
+      },
+      {
+        id: 'task-3',
+        subjectId: 'sub-3',
+        title: '撰寫 Research Proposal 文獻回顧草稿',
+        isCompleted: false,
+        priority: 'high',
+        dueDate: '2026-12-10',
+        estimatedPomodoros: 4,
+        completedPomodoros: 2,
+        createdAt: '2026-12-06',
+      },
+      {
+        id: 'task-4',
+        subjectId: 'sub-1',
+        title: '完成 LeetCode 雜湊表 (Hash Table) 練習題',
+        isCompleted: true,
+        priority: 'low',
+        dueDate: '2026-12-08',
+        estimatedPomodoros: 2,
+        completedPomodoros: 2,
+        createdAt: '2026-12-05',
+      },
+    ];
+
+    const INITIAL_NOTES = [
+      {
+        id: 'note-1',
+        subjectId: 'sub-1',
+        title: 'Week 5 - 二元搜尋樹 (BST) 時間複雜度分析',
+        content:
+          '1. 性質：左子樹所有節點鍵值 < 根節點 < 右子樹所有節點鍵值。\n2. 平均時間複雜度：搜尋、插入、刪除皆為 O(log n)。\n3. 最壞情況：當資料已排序時退化為斜曲樹 (Skewed Tree)，複雜度變為 O(n)，需透過 AVL Tree 或紅黑樹平衡。',
+        tags: ['期中考', 'Tree', '時間複雜度'],
+        updatedAt: '今天 14:20',
+      },
+      {
+        id: 'note-2',
+        subjectId: 'sub-2',
+        title: '總經第 6 章 - 凱因斯交叉與乘數效果',
+        content:
+          '政府購買乘數 = 1 / (1 - MPC)。當邊際消費傾向 (MPC) 越高時，擴張性財政政策對均衡產出的拉動效果越顯著。',
+        tags: ['總體經濟', '財政政策'],
+        updatedAt: '昨天 21:05',
+      },
+      {
+        id: 'note-3',
+        subjectId: 'sub-3',
+        title: 'Academic Writing - 常用轉折詞與引用句型',
+        content:
+          '對比轉折：Conversely, In contrast, Notwithstanding.\n引用文獻：Smith (2025) demonstrated that... / Empirical evidence suggests...',
+        tags: ['論文寫作', '英文句型'],
+        updatedAt: '12月5日',
+      },
+    ];
+
+    // ============================================================================
+    // 3. 領域資料管理 Hooks
+    // ============================================================================
+    function useSubjectsStore() {
+      const [subjects, setSubjects] = useState(() =>
+        StorageService.get(STORAGE_KEYS.SUBJECTS, INITIAL_SUBJECTS)
+      );
+
+      useEffect(() => {
+        StorageService.set(STORAGE_KEYS.SUBJECTS, subjects);
+      }, [subjects]);
+
+      const addSubject = (name, code, color) => {
+        const created = {
+          id: `sub-${Date.now()}`,
+          name: name.trim(),
+          code: code.trim() || 'COURSE',
+          color,
+        };
+        setSubjects((prev) => [...prev, created]);
+        return created;
+      };
+
+      return { subjects, addSubject, resetSubjects: () => setSubjects(INITIAL_SUBJECTS) };
+    }
+
+    function useTasksStore() {
+      const [tasks, setTasks] = useState(() =>
+        StorageService.get(STORAGE_KEYS.TASKS, INITIAL_TASKS)
+      );
+
+      useEffect(() => {
+        StorageService.set(STORAGE_KEYS.TASKS, tasks);
+      }, [tasks]);
+
+      const createTask = (data) => {
+        const newTask = {
+          ...data,
+          id: `task-${Date.now()}`,
+          completedPomodoros: 0,
+          createdAt: getTodayKey(),
+        };
+        setTasks((prev) => [newTask, ...prev]);
+      };
+
+      const updateTask = (updated) => {
+        setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      };
+
+      const toggleTaskComplete = (id) => {
+        setTasks((prev) =>
+          prev.map((t) => (t.id === id ? { ...t, isCompleted: !t.isCompleted } : t))
+        );
+      };
+
+      const deleteTask = (id) => {
+        setTasks((prev) => prev.filter((t) => t.id !== id));
+      };
+
+      const incrementTaskPomodoro = (id) => {
+        setTasks((prev) =>
+          prev.map((t) =>
+            t.id === id ? { ...t, completedPomodoros: t.completedPomodoros + 1 } : t
+          )
+        );
+      };
+
+      return {
+        tasks,
+        createTask,
+        updateTask,
+        toggleTaskComplete,
+        deleteTask,
+        incrementTaskPomodoro,
+        resetTasks: () => setTasks(INITIAL_TASKS),
+      };
+    }
+
+    function useNotesStore() {
+      const [notes, setNotes] = useState(() =>
+        StorageService.get(STORAGE_KEYS.NOTES, INITIAL_NOTES)
+      );
+
+      useEffect(() => {
+        StorageService.set(STORAGE_KEYS.NOTES, notes);
+      }, [notes]);
+
+      const createNote = (subjectId) => {
+        const created = {
+          id: `note-${Date.now()}`,
+          subjectId,
+          title: '新課程筆記',
+          content: '',
+          tags: ['重點整理'],
+          updatedAt: '剛剛建立',
+        };
+        setNotes((prev) => [created, ...prev]);
+        return created;
+      };
+
+      const updateNote = (updated) => {
+        setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      };
+
+      const deleteNote = (id) => {
+        setNotes((prev) => prev.filter((n) => n.id !== id));
+      };
+
+      return {
+        notes,
+        createNote,
+        updateNote,
+        deleteNote,
+        resetNotes: () => setNotes(INITIAL_NOTES),
+      };
+    }
+
+    function useStudyRecordsStore() {
+      const todayKey = getTodayKey();
+      const [records, setRecords] = useState(() => {
+        const saved = StorageService.get(STORAGE_KEYS.STUDY_RECORDS, {});
+        if (!saved[todayKey]) {
+          return {
+            ...saved,
+            [todayKey]: {
+              date: todayKey,
+              focusMinutes: 100,
+              completedPomodoros: 4,
+              dailyTargetMinutes: 150,
+            },
+          };
+        }
+        return saved;
+      });
+
+      useEffect(() => {
+        StorageService.set(STORAGE_KEYS.STUDY_RECORDS, records);
+      }, [records]);
+
+      const todayRecord = records[todayKey] || {
+        date: todayKey,
+        focusMinutes: 0,
+        completedPomodoros: 0,
+        dailyTargetMinutes: 150,
+      };
+
+      const updateDailyTarget = (targetMinutes) => {
+        setRecords((prev) => ({
+          ...prev,
+          [todayKey]: {
+            ...todayRecord,
+            dailyTargetMinutes: targetMinutes,
+          },
+        }));
+      };
+
+      const recordCompletedFocusSession = (minutes = 25) => {
+        setRecords((prev) => {
+          const current = prev[todayKey] || todayRecord;
+          return {
+            ...prev,
+            [todayKey]: {
+              ...current,
+              focusMinutes: current.focusMinutes + minutes,
+              completedPomodoros: current.completedPomodoros + 1,
+            },
+          };
+        });
+      };
+
+      const activeStreakDays = useMemo(() => {
+        const activeDates = Object.values(records).filter((r) => r.focusMinutes > 0).length;
+        return Math.max(1, activeDates + 4);
+      }, [records]);
+
+      return {
+        todayRecord,
+        activeStreakDays,
+        updateDailyTarget,
+        recordCompletedFocusSession,
+        resetRecords: () =>
+          setRecords({
+            [todayKey]: {
+              date: todayKey,
+              focusMinutes: 100,
+              completedPomodoros: 4,
+              dailyTargetMinutes: 150,
+            },
+          }),
+      };
+    }
+
+    // ============================================================================
+    // 4. 全域整合狀態 Context (StudyFlowProvider)
+    // ============================================================================
+    const StudyFlowContext = createContext(undefined);
+
+    const StudyFlowProvider = ({ children }) => {
+      const { subjects, addSubject, resetSubjects } = useSubjectsStore();
+      const {
+        tasks,
+        createTask,
+        updateTask,
+        toggleTaskComplete,
+        deleteTask: removeTask,
+        incrementTaskPomodoro,
+        resetTasks,
+      } = useTasksStore();
+      const { notes, createNote, updateNote, deleteNote, resetNotes } = useNotesStore();
+      const {
+        todayRecord,
+        activeStreakDays,
+        updateDailyTarget,
+        recordCompletedFocusSession,
+        resetRecords,
+      } = useStudyRecordsStore();
+
+      const [activeView, setActiveView] = useState('dashboard');
+      const [selectedSubjectId, setSelectedSubjectId] = useState(null);
+      const [searchQuery, setSearchQuery] = useState('');
+
+      const [timerMode, setTimerMode] = useState('focus');
+      const [timeLeft, setTimeLeft] = useState(25 * 60);
+      const [isTimerRunning, setIsTimerRunning] = useState(false);
+      const [activeFocusTaskId, setActiveFocusTaskId] = useState(() => INITIAL_TASKS[0]?.id || null);
+      const [timerBanner, setTimerBanner] = useState(null);
+
+      const intervalRef = useRef(null);
+
+      useEffect(() => {
+        if (!isTimerRunning) {
+          if (intervalRef.current) window.clearInterval(intervalRef.current);
+          return;
+        }
+
+        intervalRef.current = window.setInterval(() => {
+          setTimeLeft((prev) => {
+            if (prev <= 1) {
+              setIsTimerRunning(false);
+              if (timerMode === 'focus') {
+                recordCompletedFocusSession(25);
+                if (activeFocusTaskId) {
+                  incrementTaskPomodoro(activeFocusTaskId);
+                }
+                setTimerBanner('太棒了！完成 25 分鐘專注並已寫入學習紀錄，自動切換為 5 分鐘休息。');
+                setTimerMode('break');
+                return 5 * 60;
+              } else {
+                setTimerBanner('休息結束！準備好開始下一輪 25 分鐘專注了嗎？');
+                setTimerMode('focus');
+                return 25 * 60;
+              }
+            }
+            return prev - 1;
+          });
+        }, 1000);
+
+        return () => {
+          if (intervalRef.current) window.clearInterval(intervalRef.current);
+        };
+      }, [isTimerRunning, timerMode, activeFocusTaskId]);
+
+      const navigateToDashboard = () => {
+        setActiveView('dashboard');
+        setSelectedSubjectId(null);
+      };
+
+      const navigateToNotes = () => {
+        setActiveView('notes');
+        setSelectedSubjectId(null);
+      };
+
+      const navigateToSubject = (subjectId) => {
+        setActiveView('subject');
+        setSelectedSubjectId(subjectId);
+      };
+
+      const deleteTask = (id) => {
+        removeTask(id);
+        if (activeFocusTaskId === id) {
+          setActiveFocusTaskId(null);
+        }
+      };
+
+      const switchTimerMode = (newMode) => {
+        setIsTimerRunning(false);
+        setTimerMode(newMode);
+        setTimeLeft(newMode === 'focus' ? 25 * 60 : 5 * 60);
+        setTimerBanner(null);
+      };
+
+      const resetTimer = () => {
+        setIsTimerRunning(false);
+        setTimeLeft(timerMode === 'focus' ? 25 * 60 : 5 * 60);
+        setTimerBanner(null);
+      };
+
+      const startTaskFocus = (taskId) => {
+        setActiveFocusTaskId(taskId);
+        setTimerMode('focus');
+        setTimeLeft(25 * 60);
+        setIsTimerRunning(true);
+        setTimerBanner(null);
+      };
+
+      const resetAllDemoData = () => {
+        Object.values(STORAGE_KEYS).forEach((k) => {
+          if (k !== STORAGE_KEYS.THEME) StorageService.remove(k);
+        });
+        resetSubjects();
+        resetTasks();
+        resetNotes();
+        resetRecords();
+        setActiveView('dashboard');
+        setSelectedSubjectId(null);
+        setSearchQuery('');
+        setTimerBanner('已重置為預設學習範例資料。');
+      };
+
+      return (
+        <StudyFlowContext.Provider
+          value={{
+            subjects,
+            tasks,
+            notes,
+            todayRecord,
+            activeStreakDays,
+            activeView,
+            selectedSubjectId,
+            searchQuery,
+            setSearchQuery,
+            navigateToDashboard,
+            navigateToNotes,
+            navigateToSubject,
+            addSubject,
+            createTask,
+            updateTask,
+            toggleTaskComplete,
+            deleteTask,
+            createNote,
+            updateNote,
+            deleteNote,
+            updateDailyTarget,
+            timerMode,
+            timeLeft,
+            isTimerRunning,
+            activeFocusTaskId,
+            timerBanner,
+            switchTimerMode,
+            toggleTimerRun: () => setIsTimerRunning((r) => !r),
+            resetTimer,
+            selectFocusTask: setActiveFocusTaskId,
+            startTaskFocus,
+            resetAllDemoData,
+          }}
+        >
+          {children}
+        </StudyFlowContext.Provider>
+      );
+    };
+
+    const useStudyFlow = () => {
+      const ctx = useContext(StudyFlowContext);
+      if (!ctx) throw new Error('useStudyFlow must be used within a StudyFlowProvider');
+      return ctx;
+    };
+
+    // ============================================================================
+    // 5. 插畫裝飾與主題管理 (InkCatMascot, InkWaveDivider, ThemeProvider)
+    // ============================================================================
+    const InkCatMascot = ({ className = 'h-12 w-12', peeking = false }) => (
+      <svg viewBox="0 0 80 72" fill="none" className={className} aria-hidden="true">
+        {!peeking && (
+          <path
+            d="M12 58C4 54 3 44 11 40C17 37 22 41 28 39C36 36 46 36 54 40C62 44 74 42 75 51C76 60 64 65 44 65C26 65 18 61 12 58Z"
+            fill="#17161E"
+          />
+        )}
+        <path
+          d="M22 36L20 14L34 25C38 24 42 24 46 25L60 14L58 36C62 41 63 48 59 54C54 61 26 61 21 54C17 48 18 41 22 36Z"
+          fill="#17161E"
+          stroke="#FFFFFF"
+          strokeWidth="2"
+        />
+        <circle cx="33" cy="39" r="5.5" fill="#FFFFFF" />
+        <circle cx="47" cy="39" r="5.5" fill="#FFFFFF" />
+        <circle cx="34" cy="39" r="2.6" fill="#17161E" />
+        <circle cx="48" cy="39" r="2.6" fill="#17161E" />
+        <circle cx="35" cy="37.8" r="1" fill="#FFFFFF" />
+        <circle cx="49" cy="37.8" r="1" fill="#FFFFFF" />
+        <path d="M38.5 45.5L41.5 45.5L40 47.5Z" fill="#F4A261" />
+        <path d="M13 42H21M12 46H20M60 42H68M60 46H68" stroke="#17161E" strokeWidth="1.8" strokeLinecap="round" />
+      </svg>
+    );
+
+    const InkWaveDivider = ({ flip = false, className = '' }) => (
+      <svg
+        viewBox="0 0 400 32"
+        preserveAspectRatio="none"
+        className={`w-full h-5 pointer-events-none select-none ${flip ? 'rotate-180' : ''} ${className}`}
+        aria-hidden="true"
+      >
+        <path
+          d="M0 0H400V14C365 28 330 4 290 16C250 28 215 6 175 18C135 30 95 6 55 18C30 25 12 20 0 14V0Z"
+          fill="#17161E"
+        />
+      </svg>
+    );
+
+    const ThemeContext = createContext(undefined);
+
+    const ThemeProvider = ({ children }) => {
+      const [theme, setThemeState] = useState(() => {
+        const saved = StorageService.get(STORAGE_KEYS.THEME, null);
+        if (saved === 'light' || saved === 'dark') return saved;
+        if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
+          return 'dark';
+        }
+        return 'light';
+      });
+
+      useEffect(() => {
+        const root = document.documentElement;
+        if (theme === 'dark') {
+          root.classList.add('dark');
+        } else {
+          root.classList.remove('dark');
+        }
+        StorageService.set(STORAGE_KEYS.THEME, theme);
+      }, [theme]);
+
+      const toggleTheme = () => {
+        setThemeState((prev) => (prev === 'light' ? 'dark' : 'light'));
+      };
+
+      return (
+        <ThemeContext.Provider value={{ theme, toggleTheme, setTheme: setThemeState }}>
+          {children}
+        </ThemeContext.Provider>
+      );
+    };
+
+    const useTheme = () => {
+      const context = useContext(ThemeContext);
+      if (!context) throw new Error('useTheme must be used within a ThemeProvider');
+      return context;
+    };
+
+    const ThemeToggle = () => {
+      const { theme, toggleTheme } = useTheme();
+      return (
+        <button
+          type="button"
+          onClick={toggleTheme}
+          title={theme === 'light' ? '切換至深色墨夜模式' : '切換至純白墨繪模式'}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-[1.5px] transition-transform hover:-translate-y-0.5 active:translate-y-0 cursor-pointer"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+            color: 'var(--text-primary)',
+            boxShadow: 'var(--ink-shadow-sm)',
+          }}
+          aria-label="切換深淺色模式"
+        >
+          {theme === 'light' ? (
+            <Icon name="moon" className="h-4 w-4" style={{ color: 'var(--text-primary)' }} />
+          ) : (
+            <Icon name="sun" className="h-4 w-4 text-[#F4A261]" />
+          )}
+        </button>
+      );
+    };
+
+    // ============================================================================
+    // 6. 基礎 UI 元件庫 (Card, Button, Input, Badge, Checkbox, Tabs, Dialog)
+    // ============================================================================
+    const Card = ({ className = '', style, children, ...props }) => (
+      <div
+        className={`rounded-3xl border-[1.5px] transition-all duration-200 ${className}`}
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)',
+          boxShadow: 'var(--ink-shadow)',
+          ...style,
+        }}
+        {...props}
+      >
+        {children}
+      </div>
+    );
+
+    const Button = ({
+      variant = 'primary',
+      size = 'md',
+      className = '',
+      style,
+      children,
+      ...props
+    }) => {
+      const sizeClasses = {
+        sm: 'px-3.5 py-1.5 text-xs rounded-full',
+        md: 'px-5 py-2 text-sm rounded-full',
+        icon: 'p-2 rounded-full',
+      }[size];
+
+      const getVariantStyle = () => {
+        switch (variant) {
+          case 'primary':
+            return {
+              backgroundColor: 'var(--accent-secondary)',
+              color: '#17161E',
+              borderColor: 'var(--border-subtle)',
+              boxShadow: 'var(--ink-shadow-sm)',
+            };
+          case 'secondary':
+            return {
+              backgroundColor: 'var(--accent-primary)',
+              color: 'var(--accent-primary-fg)',
+              borderColor: 'var(--border-subtle)',
+            };
+          case 'danger':
+            return {
+              backgroundColor: '#FFF1F2',
+              color: '#E11D48',
+              borderColor: '#17161E',
+            };
+          case 'outline':
+            return {
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)',
+              boxShadow: 'var(--ink-shadow-sm)',
+            };
+          case 'ghost':
+          default:
+            return { backgroundColor: 'transparent', borderColor: 'transparent', color: 'var(--text-secondary)' };
+        }
+      };
+
+      return (
+        <button
+          className={`inline-flex items-center justify-center gap-1.5 font-semibold border-[1.5px] transition-all duration-150 hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-50 cursor-pointer ${sizeClasses} ${className}`}
+          style={{ ...getVariantStyle(), ...style }}
+          {...props}
+        >
+          {children}
+        </button>
+      );
+    };
+
+    const Input = ({ className = '', style, ...props }) => (
+      <input
+        className={`w-full rounded-full border-[1.5px] px-4 py-2 text-sm outline-none transition-all focus:ring-2 focus:ring-[#F4A261]/50 ${className}`}
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)',
+          color: 'var(--text-primary)',
+          ...style,
+        }}
+        {...props}
+      />
+    );
+
+    const Badge = ({ children, variant = 'muted', className = '' }) => {
+      const styles = {
+        violet: { backgroundColor: '#17161E', color: '#FFFFFF', borderColor: '#17161E' },
+        sky: { backgroundColor: 'var(--accent-secondary-soft)', color: '#17161E', borderColor: '#17161E' },
+        emerald: { backgroundColor: '#ECFDF5', color: '#17161E', borderColor: '#17161E' },
+        amber: { backgroundColor: '#F4A261', color: '#17161E', borderColor: '#17161E' },
+        rose: { backgroundColor: '#FFE4E6', color: '#17161E', borderColor: '#17161E' },
+        muted: { backgroundColor: 'var(--bg-muted)', color: 'var(--text-primary)', borderColor: 'var(--border-subtle)' },
+      };
+
+      return (
+        <span
+          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${className}`}
+          style={styles[variant]}
+        >
+          {children}
+        </span>
+      );
+    };
+
+    const Checkbox = ({ checked, onCheckedChange }) => (
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        onClick={() => onCheckedChange(!checked)}
+        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-[1.5px] transition-all cursor-pointer"
+        style={{
+          backgroundColor: checked ? '#F4A261' : 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)',
+        }}
+      >
+        {checked && <Icon name="check" className="h-3.5 w-3.5 text-[#17161E]" />}
+      </button>
+    );
+
+    const Tabs = ({ tabs, activeTab, onChange }) => (
+      <div
+        className="inline-flex rounded-full border-[1.5px] p-1"
+        style={{
+          backgroundColor: 'var(--bg-surface)',
+          borderColor: 'var(--border-subtle)',
+        }}
+      >
+        {tabs.map((tab) => {
+          const isActive = tab.id === activeTab;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => onChange(tab.id)}
+              className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition-all cursor-pointer"
+              style={{
+                backgroundColor: isActive ? '#17161E' : 'transparent',
+                color: isActive ? '#FFFFFF' : 'var(--text-secondary)',
+              }}
+            >
+              <span>{tab.label}</span>
+              {typeof tab.count === 'number' && (
+                <span
+                  className="rounded-full px-1.5 py-0.2 text-[10px] font-bold"
+                  style={{
+                    backgroundColor: isActive ? '#F4A261' : 'var(--bg-muted)',
+                    color: '#17161E',
+                  }}
+                >
+                  {tab.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    );
+
+    const Dialog = ({ open, onClose, title, description, children }) => {
+      if (!open) return null;
+      return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
+          <div
+            className="w-full max-w-md rounded-3xl border-[2px] p-6"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)',
+              boxShadow: '0 6px 0 #17161E',
+            }}
+          >
+            <div className="flex items-start justify-between gap-4 mb-4">
+              <div>
+                <h3 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>
+                  {title}
+                </h3>
+                {description && (
+                  <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                    {description}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                className="rounded-full border-[1.5px] p-1.5 hover:opacity-75 cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-muted)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)',
+                }}
+                aria-label="關閉對話框"
+              >
+                <Icon name="x" className="h-4 w-4" />
+              </button>
+            </div>
+            {children}
+          </div>
+        </div>
+      );
+    };
+
+    // ============================================================================
+    // 7. 科目切換與版型元件 (SubjectSwitcher & AppLayout)
+    // ============================================================================
+    const SUBJECT_COLOR_DOT = {
+      violet: '#17161E',
+      sky: '#F4A261',
+      emerald: '#6B7280',
+      amber: '#D97706',
+    };
+
+    const SubjectSwitcher = ({
+      subjects,
+      tasks,
+      activeView,
+      selectedSubjectId,
+      onSelectSubject,
+      onOpenAddSubject,
+      onCloseMobile,
+    }) => {
+      return (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between px-3 pb-1">
+            <p
+              className="text-[11px] font-semibold uppercase tracking-wider"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              我的課程 ({subjects.length})
+            </p>
+            <button
+              type="button"
+              onClick={onOpenAddSubject}
+              title="新增課程"
+              className="flex h-6 w-6 items-center justify-center rounded-full border-[1.5px] transition-transform hover:scale-105 cursor-pointer"
+              style={{
+                backgroundColor: '#F4A261',
+                borderColor: 'var(--border-subtle)',
+                color: '#17161E',
+              }}
+            >
+              <Icon name="plus" className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            {subjects.map((subject) => {
+              const isSelected = activeView === 'subject' && selectedSubjectId === subject.id;
+              const pendingCount = tasks.filter(
+                (t) => t.subjectId === subject.id && !t.isCompleted
+              ).length;
+
+              return (
+                <button
+                  key={subject.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectSubject(subject.id);
+                    onCloseMobile?.();
+                  }}
+                  className="flex w-full items-center justify-between rounded-full border-[1.5px] px-3.5 py-2 text-sm font-semibold transition-all cursor-pointer"
+                  style={{
+                    backgroundColor: isSelected ? '#17161E' : 'var(--bg-surface)',
+                    borderColor: isSelected ? '#17161E' : 'transparent',
+                    color: isSelected ? '#FFFFFF' : 'var(--text-primary)',
+                    boxShadow: isSelected ? 'var(--ink-shadow-sm)' : 'none',
+                  }}
+                >
+                  <div className="flex items-center gap-2.5 truncate">
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
+                      style={{ backgroundColor: isSelected ? '#F4A261' : SUBJECT_COLOR_DOT[subject.color] }}
+                    />
+                    <span className="truncate">{subject.name}</span>
+                  </div>
+                  <span
+                    className="ml-2 rounded-full px-2 py-0.5 text-[11px] font-bold"
+                    style={{
+                      backgroundColor: isSelected ? '#F4A261' : 'var(--bg-muted)',
+                      color: '#17161E',
+                    }}
+                  >
+                    {pendingCount}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      );
+    };
+
+    const AppLayout = ({ headerTitle, headerSubtitle, onOpenAddSubject, children }) => {
+      const [isMobileOpen, setIsMobileOpen] = useState(false);
+      const { theme } = useTheme();
+      const {
+        subjects,
+        tasks,
+        activeView,
+        selectedSubjectId,
+        navigateToDashboard,
+        navigateToNotes,
+        navigateToSubject,
+        searchQuery,
+        setSearchQuery,
+        timeLeft,
+        isTimerRunning,
+        activeStreakDays,
+        resetAllDemoData,
+      } = useStudyFlow();
+
+      const miniTimerText = `${String(Math.floor(timeLeft / 60)).padStart(2, '0')}:${String(
+        timeLeft % 60
+      ).padStart(2, '0')}`;
+
+      const renderSidebar = () => (
+        <div
+          className="flex h-full w-[264px] flex-col justify-between border-r-[1.5px] px-4 py-5 select-none relative overflow-hidden"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+          }}
+        >
+          <div className="absolute top-0 left-0 right-0 pointer-events-none opacity-95">
+            <InkWaveDivider />
+          </div>
+
+          <div className="space-y-6 overflow-y-auto pt-3 relative z-10">
+            <div className="flex items-center justify-between px-1">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className="flex h-11 w-11 items-center justify-center rounded-full border-[1.5px] overflow-hidden"
+                  style={{
+                    backgroundColor: '#17161E',
+                    borderColor: 'var(--border-subtle)',
+                  }}
+                >
+                  <InkCatMascot className="h-10 w-10 translate-y-0.5" peeking />
+                </div>
+                <div>
+                  <h1 className="text-base font-extrabold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                    StudyFlow
+                  </h1>
+                  <p className="text-[11px] font-semibold" style={{ color: 'var(--text-muted)' }}>
+                    INK &amp; STUDY OS
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsMobileOpen(false)}
+                className="lg:hidden rounded-full border p-1.5"
+                style={{ color: 'var(--text-primary)', borderColor: 'var(--border-subtle)' }}
+              >
+                <Icon name="x" className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <p
+                className="px-3 pb-1 text-[11px] font-bold uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                總覽導覽
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  navigateToDashboard();
+                  setIsMobileOpen(false);
+                }}
+                className="flex w-full items-center gap-3 rounded-full border-[1.5px] px-3.5 py-2.5 text-sm font-semibold transition-all cursor-pointer"
+                style={{
+                  backgroundColor: activeView === 'dashboard' ? '#17161E' : 'transparent',
+                  borderColor: activeView === 'dashboard' ? '#17161E' : 'transparent',
+                  color: activeView === 'dashboard' ? '#FFFFFF' : 'var(--text-primary)',
+                  boxShadow: activeView === 'dashboard' ? 'var(--ink-shadow-sm)' : 'none',
+                }}
+              >
+                <Icon name="layout-dashboard" className="h-4 w-4" style={{ color: activeView === 'dashboard' ? '#F4A261' : 'inherit' }} />
+                <span>學習儀表板</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  navigateToNotes();
+                  setIsMobileOpen(false);
+                }}
+                className="flex w-full items-center gap-3 rounded-full border-[1.5px] px-3.5 py-2.5 text-sm font-semibold transition-all cursor-pointer"
+                style={{
+                  backgroundColor: activeView === 'notes' ? '#17161E' : 'transparent',
+                  borderColor: activeView === 'notes' ? '#17161E' : 'transparent',
+                  color: activeView === 'notes' ? '#FFFFFF' : 'var(--text-primary)',
+                  boxShadow: activeView === 'notes' ? 'var(--ink-shadow-sm)' : 'none',
+                }}
+              >
+                <Icon name="file-text" className="h-4 w-4" style={{ color: activeView === 'notes' ? '#F4A261' : 'inherit' }} />
+                <span>全部筆記庫</span>
+              </button>
+            </div>
+
+            <SubjectSwitcher
+              subjects={subjects}
+              tasks={tasks}
+              activeView={activeView}
+              selectedSubjectId={selectedSubjectId}
+              onSelectSubject={navigateToSubject}
+              onOpenAddSubject={onOpenAddSubject}
+              onCloseMobile={() => setIsMobileOpen(false)}
+            />
+          </div>
+
+          <div className="mt-4 space-y-2.5 relative z-10">
+            <div
+              className="rounded-3xl border-[1.5px] p-3.5"
+              style={{
+                backgroundColor: '#17161E',
+                borderColor: 'var(--border-subtle)',
+                color: '#FFFFFF',
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#F4A261] text-[#17161E]">
+                    <Icon name="flame" className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <p className="text-xs font-bold text-white">
+                      連續專注 {activeStreakDays} 天
+                    </p>
+                    <p className="text-[11px] font-mono text-white/75">
+                      {isTimerRunning ? `計時中 · ${miniTimerText}` : `番茄鐘待命 · ${miniTimerText}`}
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    isTimerRunning ? 'bg-[#F4A261] animate-ping' : 'bg-[#F4A261]'
+                  }`}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between px-2 text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+              <span>● 本機自動儲存已啟用</span>
+              <button
+                type="button"
+                onClick={resetAllDemoData}
+                className="underline hover:opacity-80 cursor-pointer"
+              >
+                重置範例
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+
+      return (
+        <div className="flex min-h-screen w-full overflow-x-hidden">
+          <aside className="hidden lg:block shrink-0">{renderSidebar()}</aside>
+
+          {isMobileOpen && (
+            <div className="fixed inset-0 z-50 flex lg:hidden">
+              <div
+                className="fixed inset-0 bg-black/50 backdrop-blur-xs"
+                onClick={() => setIsMobileOpen(false)}
+              />
+              <div className="relative z-10 h-full">{renderSidebar()}</div>
+            </div>
+          )}
+
+          <div className="flex flex-1 flex-col min-w-0">
+            <header
+              className="sticky top-0 z-30 flex h-[70px] w-full items-center justify-between border-b-[1.5px] px-4 sm:px-6 lg:px-8 backdrop-blur-md"
+              style={{
+                backgroundColor:
+                  theme === 'light' ? 'rgba(255, 255, 255, 0.9)' : 'rgba(23, 22, 30, 0.9)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setIsMobileOpen(true)}
+                  className="lg:hidden rounded-full border-[1.5px] p-2 cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                    boxShadow: 'var(--ink-shadow-sm)',
+                  }}
+                  aria-label="開啟導覽選單"
+                >
+                  <Icon name="menu" className="h-5 w-5" />
+                </button>
+
+                <div className="truncate">
+                  <h2
+                    className="text-lg sm:text-xl font-extrabold tracking-tight truncate"
+                    style={{ color: 'var(--text-primary)' }}
+                  >
+                    {headerTitle}
+                  </h2>
+                  <p className="text-xs font-medium truncate hidden sm:block" style={{ color: 'var(--text-muted)' }}>
+                    {headerSubtitle}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2.5 sm:gap-3">
+                <div className="relative w-40 sm:w-64 md:w-72">
+                  <Icon
+                    name="search"
+                    className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2"
+                    style={{ color: 'var(--text-primary)' }}
+                  />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="全域搜尋任務或筆記..."
+                    className="w-full rounded-full border-[1.5px] py-2 pl-9 pr-8 text-xs sm:text-sm font-medium outline-none transition-all focus:ring-2 focus:ring-[#F4A261]/50"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                      boxShadow: 'var(--ink-shadow-sm)',
+                    }}
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs opacity-60 hover:opacity-100 cursor-pointer"
+                    >
+                      <Icon name="x" className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <ThemeToggle />
+              </div>
+            </header>
+
+            <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">{children}</main>
+          </div>
+        </div>
+      );
+    };
+
+    // ============================================================================
+    // 8. 儀表板統計與每日目標元件 (DashboardOverview)
+    // ============================================================================
+    const DashboardOverview = () => {
+      const { todayRecord, updateDailyTarget, tasks, notes } = useStudyFlow();
+      const { focusMinutes, dailyTargetMinutes, completedPomodoros } = todayRecord;
+
+      const [isEditingGoal, setIsEditingGoal] = useState(false);
+      const [goalInput, setGoalInput] = useState(String(dailyTargetMinutes));
+
+      const completedTasksCount = tasks.filter((t) => t.isCompleted).length;
+      const totalTasksCount = tasks.length;
+      const completionRate =
+        totalTasksCount > 0 ? Math.round((completedTasksCount / totalTasksCount) * 100) : 0;
+
+      const progressPercent = Math.min(
+        100,
+        Math.round((focusMinutes / Math.max(1, dailyTargetMinutes)) * 100)
+      );
+
+      const hours = Math.floor(focusMinutes / 60);
+      const mins = focusMinutes % 60;
+
+      const handleSaveGoal = (e) => {
+        e.preventDefault();
+        const parsed = parseInt(goalInput, 10);
+        if (!isNaN(parsed) && parsed >= 15 && parsed <= 720) {
+          updateDailyTarget(parsed);
+        }
+        setIsEditingGoal(false);
+      };
+
+      return (
+        <div className="space-y-6">
+          <div
+            className="relative overflow-hidden rounded-3xl border-[1.5px] p-5 sm:p-6"
+            style={{
+              backgroundColor: '#17161E',
+              borderColor: 'var(--border-subtle)',
+              color: '#FFFFFF',
+              boxShadow: 'var(--ink-shadow)',
+            }}
+          >
+            <div
+              className="pointer-events-none absolute -right-8 -top-10 h-32 w-40 rounded-full opacity-10"
+              style={{ backgroundColor: '#FFFFFF' }}
+            />
+
+            <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+              <div className="flex items-center gap-3.5">
+                <div className="hidden sm:flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-white border-[1.5px] border-white">
+                  <InkCatMascot className="h-12 w-12" peeking />
+                </div>
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center rounded-full bg-[#F4A261] px-3 py-0.5 text-xs font-bold text-[#17161E]">
+                      <Icon name="target" className="h-3 w-3 mr-1" />
+                      每日學習目標
+                    </span>
+                    <span className="text-xs font-semibold text-white/80">
+                      完成度 {progressPercent}%
+                    </span>
+                  </div>
+                  <h3 className="text-lg sm:text-xl font-extrabold text-white">
+                    今日已專注 {focusMinutes} / {dailyTargetMinutes} 分鐘（{completedPomodoros} 顆番茄鐘）
+                  </h3>
+                </div>
+              </div>
+
+              {!isEditingGoal ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGoalInput(String(dailyTargetMinutes));
+                    setIsEditingGoal(true);
+                  }}
+                  className="rounded-full border-[1.5px] border-white bg-white px-4 py-1.5 text-xs font-bold text-[#17161E] transition-transform hover:-translate-y-0.5 cursor-pointer self-start sm:self-center"
+                >
+                  調整每日目標
+                </button>
+              ) : (
+                <form onSubmit={handleSaveGoal} className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={15}
+                    max={720}
+                    step={15}
+                    value={goalInput}
+                    onChange={(e) => setGoalInput(e.target.value)}
+                    className="w-24 rounded-full border border-white bg-white px-3 py-1 text-xs font-bold text-[#17161E] outline-none"
+                  />
+                  <Button type="submit" size="sm">
+                    儲存
+                  </Button>
+                </form>
+              )}
+            </div>
+
+            <div className="relative z-10 h-3.5 w-full rounded-full overflow-hidden bg-white/20 p-0.5">
+              <div
+                className="h-full rounded-full transition-all duration-500"
+                style={{
+                  width: `${progressPercent}%`,
+                  backgroundColor: '#F4A261',
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            <Card className="p-5 flex items-center justify-between">
+              <div className="space-y-1">
+                <p className="text-xs font-bold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                  今日累積專注時長
+                </p>
+                <p className="text-2xl font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                  {hours > 0 ? `${hours}h ${mins}m` : `${mins} 分鐘`}
+                </p>
+                <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  已完成 {completedPomodoros} 輪 25 分鐘專注
+                </p>
+              </div>
+              <div
+                className="flex h-12 w-12 items-center justify-center rounded-full border-[1.5px]"
+                style={{
+                  backgroundColor: '#F4A261',
+                  borderColor: 'var(--border-subtle)',
+                  color: '#17161E',
+                }}
+              >
+                <Icon name="clock" className="h-5 w-5" />
+              </div>
+            </Card>
+
+            <Card className="p-5 flex items-center justify-between">
+              <div className="space-y-1">
+                <p className="text-xs font-bold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                  課程任務完成進度
+                </p>
+                <p className="text-2xl font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                  {completedTasksCount} / {totalTasksCount} 項
+                </p>
+                <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  整體完成率 {completionRate}%
+                </p>
+              </div>
+              <div
+                className="flex h-12 w-12 items-center justify-center rounded-full border-[1.5px]"
+                style={{
+                  backgroundColor: '#17161E',
+                  borderColor: 'var(--border-subtle)',
+                  color: '#FFFFFF',
+                }}
+              >
+                <Icon name="check-circle-2" className="h-5 w-5" />
+              </div>
+            </Card>
+
+            <Card className="p-5 flex items-center justify-between">
+              <div className="space-y-1">
+                <p className="text-xs font-bold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                  個人學習筆記庫
+                </p>
+                <p className="text-2xl font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                  {notes.length} 篇筆記
+                </p>
+                <p className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
+                  已自動同步至本機儲存空間
+                </p>
+              </div>
+              <div
+                className="flex h-12 w-12 items-center justify-center rounded-full border-[1.5px]"
+                style={{
+                  backgroundColor: 'var(--accent-secondary-soft)',
+                  borderColor: 'var(--border-subtle)',
+                  color: '#17161E',
+                }}
+              >
+                <Icon name="file-text" className="h-5 w-5" />
+              </div>
+            </Card>
+          </div>
+        </div>
+      );
+    };
+
+    // ============================================================================
+    // 9. 任務管理元件 (TaskList / TaskItem)
+    // ============================================================================
+    const PRIORITY_META = {
+      high: { label: '高優先', badgeVariant: 'amber' },
+      medium: { label: '中優先', badgeVariant: 'sky' },
+      low: { label: '一般', badgeVariant: 'muted' },
+    };
+
+    const TaskItem = ({
+      task,
+      subject,
+      isFocusing,
+      onToggleComplete,
+      onStartFocus,
+      onEdit,
+      onDelete,
+    }) => {
+      const priorityInfo = PRIORITY_META[task.priority];
+
+      return (
+        <div
+          className={`group flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border-[1.5px] p-3.5 transition-all ${
+            isFocusing ? 'ring-2 ring-[#F4A261]' : ''
+          }`}
+          style={{
+            backgroundColor: task.isCompleted ? 'var(--bg-muted)' : 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+            boxShadow: task.isCompleted ? 'none' : 'var(--ink-shadow-sm)',
+          }}
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="pt-0.5">
+              <Checkbox
+                checked={task.isCompleted}
+                onCheckedChange={() => onToggleComplete(task.id)}
+              />
+            </div>
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`text-sm font-bold truncate ${
+                    task.isCompleted ? 'line-through opacity-55' : ''
+                  }`}
+                  style={{ color: 'var(--text-primary)' }}
+                >
+                  {task.title}
+                </span>
+                {isFocusing && <Badge variant="amber">專注中</Badge>}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {subject && (
+                  <span
+                    className="inline-flex items-center gap-1.5 font-semibold"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: SUBJECT_COLOR_DOT[subject.color] }}
+                    />
+                    {subject.name}
+                  </span>
+                )}
+                <Badge variant={priorityInfo.badgeVariant}>{priorityInfo.label}</Badge>
+                <span className="inline-flex items-center gap-1 font-medium" style={{ color: 'var(--text-muted)' }}>
+                  <Icon name="calendar" className="h-3 w-3" />
+                  {task.dueDate}
+                </span>
+                <span className="font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  🍅 {task.completedPomodoros}/{task.estimatedPomodoros}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-1.5 shrink-0">
+            {!task.isCompleted && (
+              <Button
+                variant={isFocusing ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => onStartFocus(task.id)}
+                title="綁定並啟動番茄鐘專注"
+              >
+                <Icon name="play" className="h-3 w-3" />
+                <span>{isFocusing ? '計時中' : '專注'}</span>
+              </Button>
+            )}
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => onEdit(task)}
+              title="編輯任務"
+              aria-label="編輯任務"
+            >
+              <Icon name="edit-3" className="h-3.5 w-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => onDelete(task.id)}
+              title="刪除任務"
+              aria-label="刪除任務"
+              className="hover:text-rose-500"
+            >
+              <Icon name="trash-2" className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      );
+    };
+
+    const TaskList = ({ selectedSubjectId }) => {
+      const {
+        tasks,
+        subjects,
+        activeFocusTaskId,
+        searchQuery,
+        createTask,
+        updateTask,
+        toggleTaskComplete,
+        deleteTask,
+        startTaskFocus,
+      } = useStudyFlow();
+
+      const [statusFilter, setStatusFilter] = useState('all');
+      const [isDialogOpen, setIsDialogOpen] = useState(false);
+      const [editingTask, setEditingTask] = useState(null);
+
+      const [title, setTitle] = useState('');
+      const [subjectId, setSubjectId] = useState(subjects[0]?.id || '');
+      const [priority, setPriority] = useState('medium');
+      const [dueDate, setDueDate] = useState(getTodayKey());
+      const [estimatedPomodoros, setEstimatedPomodoros] = useState(2);
+
+      const openCreateDialog = () => {
+        setEditingTask(null);
+        setTitle('');
+        setSubjectId(selectedSubjectId || subjects[0]?.id || '');
+        setPriority('medium');
+        setDueDate(getTodayKey());
+        setEstimatedPomodoros(2);
+        setIsDialogOpen(true);
+      };
+
+      const openEditDialog = (task) => {
+        setEditingTask(task);
+        setTitle(task.title);
+        setSubjectId(task.subjectId);
+        setPriority(task.priority);
+        setDueDate(task.dueDate);
+        setEstimatedPomodoros(task.estimatedPomodoros);
+        setIsDialogOpen(true);
+      };
+
+      const handleSubmit = (e) => {
+        e.preventDefault();
+        if (!title.trim()) return;
+
+        if (editingTask) {
+          updateTask({
+            ...editingTask,
+            title: title.trim(),
+            subjectId,
+            priority,
+            dueDate,
+            estimatedPomodoros,
+          });
+        } else {
+          createTask({
+            title: title.trim(),
+            subjectId,
+            priority,
+            dueDate,
+            estimatedPomodoros,
+            isCompleted: false,
+          });
+        }
+        setIsDialogOpen(false);
+      };
+
+      const filteredTasks = useMemo(() => {
+        return tasks.filter((task) => {
+          if (selectedSubjectId && task.subjectId !== selectedSubjectId) return false;
+          if (statusFilter === 'active' && task.isCompleted) return false;
+          if (statusFilter === 'completed' && !task.isCompleted) return false;
+          if (searchQuery.trim()) {
+            const q = searchQuery.toLowerCase();
+            if (!task.title.toLowerCase().includes(q)) return false;
+          }
+          return true;
+        });
+      }, [tasks, selectedSubjectId, statusFilter, searchQuery]);
+
+      const activeCount = tasks.filter(
+        (t) => (!selectedSubjectId || t.subjectId === selectedSubjectId) && !t.isCompleted
+      ).length;
+
+      return (
+        <Card className="p-5 sm:p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                {selectedSubjectId ? '課程學習任務' : '今日優先待辦任務'}
+              </h3>
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                點擊「專注」可直接連動右側 25/5 番茄鐘計時器
+              </p>
+            </div>
+
+            <Button size="sm" onClick={openCreateDialog}>
+              <Icon name="plus" className="h-4 w-4" />
+              <span>新增任務</span>
+            </Button>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <Tabs
+              tabs={[
+                { id: 'all', label: '全部' },
+                { id: 'active', label: '進行中', count: activeCount },
+                { id: 'completed', label: '已完成' },
+              ]}
+              activeTab={statusFilter}
+              onChange={(id) => setStatusFilter(id)}
+            />
+          </div>
+
+          <div className="space-y-3">
+            {filteredTasks.length === 0 ? (
+              <div
+                className="rounded-3xl border-[1.5px] border-dashed p-8 text-center flex flex-col items-center"
+                style={{ borderColor: 'var(--border-subtle)' }}
+              >
+                <InkCatMascot className="h-14 w-14 mb-2" />
+                <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                  目前沒有符合條件的任務
+                </p>
+                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                  點擊右上角「新增任務」規劃你的下一個學習目標！
+                </p>
+              </div>
+            ) : (
+              filteredTasks.map((task) => (
+                <TaskItem
+                  key={task.id}
+                  task={task}
+                  subject={subjects.find((s) => s.id === task.subjectId)}
+                  isFocusing={activeFocusTaskId === task.id}
+                  onToggleComplete={toggleTaskComplete}
+                  onStartFocus={startTaskFocus}
+                  onEdit={openEditDialog}
+                  onDelete={deleteTask}
+                />
+              ))
+            )}
+          </div>
+
+          <Dialog
+            open={isDialogOpen}
+            onClose={() => setIsDialogOpen(false)}
+            title={editingTask ? '編輯學習任務' : '建立新學習任務'}
+            description="設定所屬課程、優先順序與預估番茄鐘數。"
+          >
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                  任務標題 *
+                </label>
+                <Input
+                  required
+                  placeholder="例如：複習二元搜尋樹時間複雜度"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                    所屬課程
+                  </label>
+                  <select
+                    value={subjectId}
+                    onChange={(e) => setSubjectId(e.target.value)}
+                    className="w-full rounded-full border-[1.5px] px-3.5 py-2 text-sm font-medium outline-none"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {subjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                    優先順序
+                  </label>
+                  <select
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value)}
+                    className="w-full rounded-full border-[1.5px] px-3.5 py-2 text-sm font-medium outline-none"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <option value="high">高優先</option>
+                    <option value="medium">中優先</option>
+                    <option value="low">一般</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                    截止日期
+                  </label>
+                  <Input
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                    預估番茄鐘 (25m/顆)
+                  </label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={12}
+                    value={estimatedPomodoros}
+                    onChange={(e) => setEstimatedPomodoros(Number(e.target.value) || 1)}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>
+                  取消
+                </Button>
+                <Button type="submit" variant="primary">
+                  {editingTask ? '儲存變更' : '建立任務'}
+                </Button>
+              </div>
+            </form>
+          </Dialog>
+        </Card>
+      );
+    };
+
+    // ============================================================================
+    // 10. 25/5 番茄鐘元件 (PomodoroTimer)
+    // ============================================================================
+    const PomodoroTimer = () => {
+      const {
+        timerMode,
+        timeLeft,
+        isTimerRunning,
+        activeFocusTaskId,
+        tasks,
+        switchTimerMode,
+        toggleTimerRun,
+        resetTimer,
+        selectFocusTask,
+        timerBanner,
+      } = useStudyFlow();
+
+      const totalSeconds = timerMode === 'focus' ? 25 * 60 : 5 * 60;
+      const progress = ((totalSeconds - timeLeft) / totalSeconds) * 100;
+      const minutes = String(Math.floor(timeLeft / 60)).padStart(2, '0');
+      const seconds = String(timeLeft % 60).padStart(2, '0');
+
+      const radius = 78;
+      const circumference = 2 * Math.PI * radius;
+      const strokeDashoffset = circumference - (progress / 100) * circumference;
+
+      const activeTasks = tasks.filter((t) => !t.isCompleted);
+
+      return (
+        <Card className="p-5 sm:p-6 flex flex-col justify-between space-y-5 relative overflow-hidden">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-extrabold" style={{ color: 'var(--text-primary)' }}>
+                番茄鐘專注計時
+              </h3>
+              <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                25 分鐘深度學習 · 5 分鐘大腦休息
+              </p>
+            </div>
+
+            <Tabs
+              tabs={[
+                { id: 'focus', label: '專注 25m' },
+                { id: 'break', label: '休息 5m' },
+              ]}
+              activeTab={timerMode}
+              onChange={(id) => switchTimerMode(id)}
+            />
+          </div>
+
+          {timerBanner && (
+            <div
+              className="rounded-2xl border-[1.5px] px-3.5 py-2.5 text-xs font-bold flex items-center gap-2"
+              style={{
+                backgroundColor: '#FFF1E5',
+                borderColor: '#17161E',
+                color: '#17161E',
+              }}
+            >
+              <Icon name="sparkles" className="h-4 w-4 shrink-0 text-[#F4A261]" />
+              <span>{timerBanner}</span>
+            </div>
+          )}
+
+          <div className="relative mx-auto flex h-52 w-52 items-center justify-center">
+            <svg className="h-full w-full -rotate-90 transform" viewBox="0 0 180 180">
+              <circle
+                cx="90"
+                cy="90"
+                r={radius}
+                fill="var(--bg-surface)"
+                stroke="var(--border-subtle)"
+                strokeWidth="12"
+              />
+              <circle
+                cx="90"
+                cy="90"
+                r={radius}
+                fill="transparent"
+                stroke="#F4A261"
+                strokeWidth="12"
+                strokeDasharray={circumference}
+                strokeDashoffset={strokeDashoffset}
+                strokeLinecap="round"
+                className="transition-all duration-500"
+              />
+            </svg>
+
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+              <span
+                className="text-4xl font-black font-mono tracking-tight"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {minutes}:{seconds}
+              </span>
+              <span
+                className="mt-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold"
+                style={{
+                  backgroundColor: timerMode === 'focus' ? '#17161E' : '#F4A261',
+                  borderColor: 'var(--border-subtle)',
+                  color: timerMode === 'focus' ? '#FFFFFF' : '#17161E',
+                }}
+              >
+                {timerMode === 'focus' ? '深度專注階段' : '短暫休息階段'}
+              </span>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+              目前綁定任務（完成一輪自動累計 🍅）
+            </label>
+            <select
+              value={activeFocusTaskId || ''}
+              onChange={(e) => selectFocusTask(e.target.value || null)}
+              className="w-full rounded-full border-[1.5px] px-4 py-2 text-xs sm:text-sm font-medium outline-none"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-subtle)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <option value="">自由專注（不綁定特定任務）</option>
+              {activeTasks.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.title}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <Button
+              variant="primary"
+              className="flex-1 py-2.5"
+              onClick={toggleTimerRun}
+            >
+              {isTimerRunning ? <Icon name="pause" className="h-4 w-4" /> : <Icon name="play" className="h-4 w-4" />}
+              <span>{isTimerRunning ? '暫停計時' : '開始專注'}</span>
+            </Button>
+            <Button variant="outline" onClick={resetTimer} title="重置計時器">
+              <Icon name="rotate-ccw" className="h-4 w-4" />
+              <span>重置</span>
+            </Button>
+          </div>
+        </Card>
+      );
+    };
+
+    // ============================================================================
+    // 11. 筆記搜尋與卡片元件 (NoteCard & NoteSearchWorkspace)
+    // ============================================================================
+    const NoteCard = ({ note, subject, isSelected, highlightQuery, onSelect }) => {
+      const renderHighlighted = (text) => {
+        const q = highlightQuery.trim();
+        if (!q) return text;
+        const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const parts = text.split(new RegExp(`(${escaped})`, 'gi'));
+        return parts.map((part, i) =>
+          part.toLowerCase() === q.toLowerCase() ? (
+            <mark
+              key={i}
+              className="rounded px-1 font-bold"
+              style={{
+                backgroundColor: '#F4A261',
+                color: '#17161E',
+              }}
+            >
+              {part}
+            </mark>
+          ) : (
+            part
+          )
+        );
+      };
+
+      return (
+        <div
+          onClick={onSelect}
+          className="rounded-2xl border-[1.5px] p-3.5 transition-all cursor-pointer"
+          style={{
+            backgroundColor: isSelected ? '#17161E' : 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+            color: isSelected ? '#FFFFFF' : 'var(--text-primary)',
+            boxShadow: isSelected ? 'var(--ink-shadow-sm)' : 'none',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 mb-1">
+            {subject && (
+              <span
+                className="inline-flex items-center gap-1.5 text-[11px] font-bold"
+                style={{ color: isSelected ? '#F4A261' : 'var(--text-secondary)' }}
+              >
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: isSelected ? '#F4A261' : SUBJECT_COLOR_DOT[subject.color] }}
+                />
+                {subject.name}
+              </span>
+            )}
+            <span
+              className="text-[11px] font-medium"
+              style={{ color: isSelected ? 'rgba(255,255,255,0.7)' : 'var(--text-muted)' }}
+            >
+              {note.updatedAt}
+            </span>
+          </div>
+
+          <h4
+            className="text-sm font-extrabold truncate mb-1"
+            style={{ color: isSelected ? '#FFFFFF' : 'var(--text-primary)' }}
+          >
+            {renderHighlighted(note.title || '未命名筆記')}
+          </h4>
+
+          <p
+            className="text-xs line-clamp-2 mb-2"
+            style={{ color: isSelected ? 'rgba(255,255,255,0.85)' : 'var(--text-secondary)' }}
+          >
+            {renderHighlighted(note.content || '點擊開始撰寫課程重點...')}
+          </p>
+
+          {note.tags.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {note.tags.map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold"
+                  style={{
+                    backgroundColor: isSelected ? '#F4A261' : 'var(--bg-muted)',
+                    borderColor: isSelected ? '#F4A261' : 'var(--border-subtle)',
+                    color: '#17161E',
+                  }}
+                >
+                  #{renderHighlighted(tag)}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    const NoteSearchWorkspace = ({ selectedSubjectId }) => {
+      const {
+        notes,
+        subjects,
+        searchQuery: globalSearchQuery,
+        createNote,
+        updateNote,
+        deleteNote,
+      } = useStudyFlow();
+
+      const [localQuery, setLocalQuery] = useState('');
+      const [activeNoteId, setActiveNoteId] = useState(notes[0]?.id || null);
+      const [newTagInput, setNewTagInput] = useState('');
+
+      const effectiveQuery = localQuery.trim() || globalSearchQuery.trim();
+
+      const filteredNotes = useMemo(() => {
+        return notes.filter((note) => {
+          if (selectedSubjectId && note.subjectId !== selectedSubjectId) return false;
+          if (!effectiveQuery) return true;
+          const q = effectiveQuery.toLowerCase();
+          return (
+            note.title.toLowerCase().includes(q) ||
+            note.content.toLowerCase().includes(q) ||
+            note.tags.some((t) => t.toLowerCase().includes(q))
+          );
+        });
+      }, [notes, selectedSubjectId, effectiveQuery]);
+
+      const activeNote =
+        filteredNotes.find((n) => n.id === activeNoteId) || filteredNotes[0] || null;
+
+      const handleAddNote = () => {
+        const targetSubject = selectedSubjectId || subjects[0]?.id || 'sub-1';
+        const created = createNote(targetSubject);
+        setActiveNoteId(created.id);
+      };
+
+      const handleAddTag = (e) => {
+        e.preventDefault();
+        if (!activeNote || !newTagInput.trim()) return;
+        const cleaned = newTagInput.trim().replace(/^#/, '');
+        if (!activeNote.tags.includes(cleaned)) {
+          updateNote({
+            ...activeNote,
+            tags: [...activeNote.tags, cleaned],
+            updatedAt: '剛剛更新',
+          });
+        }
+        setNewTagInput('');
+      };
+
+      const handleRemoveTag = (tagToRemove) => {
+        if (!activeNote) return;
+        updateNote({
+          ...activeNote,
+          tags: activeNote.tags.filter((t) => t !== tagToRemove),
+          updatedAt: '剛剛更新',
+        });
+      };
+
+      return (
+        <Card className="p-5 sm:p-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+            <div>
+              <h3 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>
+                課程筆記庫與全文搜尋
+              </h3>
+              <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                輸入關鍵字可即時檢索所有筆記標題、內文與標籤
+              </p>
+            </div>
+            <Button size="sm" onClick={handleAddNote}>
+              <Icon name="plus" className="h-4 w-4" />
+              <span>新增筆記</span>
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div className="lg:col-span-5 space-y-3">
+              <div className="relative">
+                <Icon
+                  name="search"
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+                <Input
+                  value={localQuery}
+                  onChange={(e) => setLocalQuery(e.target.value)}
+                  placeholder="搜尋筆記關鍵字、#標籤..."
+                  className="pl-9 pr-8"
+                />
+                {localQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setLocalQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 opacity-60 hover:opacity-100 cursor-pointer"
+                  >
+                    <Icon name="x" className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                {filteredNotes.length === 0 ? (
+                  <div
+                    className="rounded-3xl border-[1.5px] border-dashed p-6 text-center flex flex-col items-center"
+                    style={{ borderColor: 'var(--border-subtle)' }}
+                  >
+                    <InkCatMascot className="h-12 w-12 mb-1.5" />
+                    <p className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
+                      找不到包含「{effectiveQuery}」的筆記
+                    </p>
+                    {localQuery && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="mt-2"
+                        onClick={() => setLocalQuery('')}
+                      >
+                        清除搜尋條件
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  filteredNotes.map((note) => (
+                    <NoteCard
+                      key={note.id}
+                      note={note}
+                      subject={subjects.find((s) => s.id === note.subjectId)}
+                      isSelected={activeNote?.id === note.id}
+                      highlightQuery={effectiveQuery}
+                      onSelect={() => setActiveNoteId(note.id)}
+                    />
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div
+              className="lg:col-span-7 rounded-3xl border-[1.5px] p-4 sm:p-5 flex flex-col justify-between min-h-[380px]"
+              style={{
+                backgroundColor: 'var(--bg-muted)',
+                borderColor: 'var(--border-subtle)',
+              }}
+            >
+              {activeNote ? (
+                <div className="flex flex-col h-full space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <select
+                      value={activeNote.subjectId}
+                      onChange={(e) =>
+                        updateNote({
+                          ...activeNote,
+                          subjectId: e.target.value,
+                          updatedAt: '剛剛更新',
+                        })
+                      }
+                      className="rounded-full border-[1.5px] px-3 py-1 text-xs font-bold outline-none"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-subtle)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      {subjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-bold" style={{ color: 'var(--text-primary)' }}>
+                        ✓ 已同步本機儲存
+                      </span>
+                      <Button
+                        variant="danger"
+                        size="icon"
+                        onClick={() => deleteNote(activeNote.id)}
+                        title="刪除此筆記"
+                      >
+                        <Icon name="trash-2" className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={activeNote.title}
+                    onChange={(e) =>
+                      updateNote({
+                        ...activeNote,
+                        title: e.target.value,
+                        updatedAt: '剛剛更新',
+                      })
+                    }
+                    placeholder="輸入筆記標題..."
+                    className="w-full bg-transparent text-lg font-extrabold outline-none border-b-[1.5px] pb-2"
+                    style={{
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeNote.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-bold"
+                        style={{
+                          backgroundColor: '#F4A261',
+                          borderColor: '#17161E',
+                          color: '#17161E',
+                        }}
+                      >
+                        #{tag}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveTag(tag)}
+                          className="hover:opacity-70 cursor-pointer"
+                        >
+                          <Icon name="x" className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+
+                    <form onSubmit={handleAddTag} className="inline-flex items-center gap-1">
+                      <Icon name="tag" className="h-3 w-3" style={{ color: 'var(--text-primary)' }} />
+                      <input
+                        type="text"
+                        value={newTagInput}
+                        onChange={(e) => setNewTagInput(e.target.value)}
+                        placeholder="新增標籤 + Enter"
+                        className="bg-transparent text-xs font-medium outline-none w-28"
+                        style={{ color: 'var(--text-secondary)' }}
+                      />
+                    </form>
+                  </div>
+
+                  <textarea
+                    value={activeNote.content}
+                    onChange={(e) =>
+                      updateNote({
+                        ...activeNote,
+                        content: e.target.value,
+                        updatedAt: '剛剛更新',
+                      })
+                    }
+                    placeholder="在此記錄課堂重點、公式推導或複習摘要..."
+                    className="flex-1 w-full resize-none rounded-2xl border-[1.5px] p-3.5 text-sm leading-relaxed outline-none"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border-subtle)',
+                      color: 'var(--text-primary)',
+                    }}
+                  />
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center h-full text-center py-12">
+                  <InkCatMascot className="h-16 w-16 mb-2" />
+                  <p className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
+                    尚未選擇任何筆記
+                  </p>
+                  <Button size="sm" className="mt-3" onClick={handleAddNote}>
+                    建立第一篇課程筆記
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+        </Card>
+      );
+    };
+
+    // ============================================================================
+    // 12. 主應用程式殼層與進入點
+    // ============================================================================
+    function StudyFlowShell() {
+      const { subjects, activeView, selectedSubjectId, addSubject, navigateToSubject } = useStudyFlow();
+
+      const [isAddSubjectOpen, setIsAddSubjectOpen] = useState(false);
+      const [newSubjectName, setNewSubjectName] = useState('');
+      const [newSubjectCode, setNewSubjectCode] = useState('');
+      const [newSubjectColor, setNewSubjectColor] = useState('violet');
+
+      const handleAddSubject = (e) => {
+        e.preventDefault();
+        if (!newSubjectName.trim()) return;
+        const created = addSubject(newSubjectName, newSubjectCode, newSubjectColor);
+        setNewSubjectName('');
+        setNewSubjectCode('');
+        setIsAddSubjectOpen(false);
+        navigateToSubject(created.id);
+      };
+
+      const selectedSubject = subjects.find((s) => s.id === selectedSubjectId) || null;
+
+      const getHeaderInfo = () => {
+        const todayStr = '2026年12月8日 週二 · 學期第 13 週';
+        if (activeView === 'subject' && selectedSubject) {
+          return {
+            title: `${selectedSubject.name} (${selectedSubject.code})`,
+            subtitle: `課程專屬工作區 · ${todayStr}`,
+          };
+        }
+        if (activeView === 'notes') {
+          return {
+            title: '全部課程筆記庫',
+            subtitle: `跨科目全文檢索與知識整理 · ${todayStr}`,
+          };
+        }
+        return {
+          title: '學習儀表板',
+          subtitle: `早安！準備好今天的專注計畫了嗎？ · ${todayStr}`,
+        };
+      };
+
+      const { title, subtitle } = getHeaderInfo();
+
+      return (
+        <AppLayout
+          headerTitle={title}
+          headerSubtitle={subtitle}
+          onOpenAddSubject={() => setIsAddSubjectOpen(true)}
+        >
+          <div className="space-y-6">
+            {activeView === 'dashboard' && (
+              <>
+                <DashboardOverview />
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                  <div className="lg:col-span-7">
+                    <TaskList selectedSubjectId={null} />
+                  </div>
+
+                  <div className="lg:col-span-5">
+                    <PomodoroTimer />
+                  </div>
+                </div>
+
+                <NoteSearchWorkspace selectedSubjectId={null} />
+              </>
+            )}
+
+            {activeView === 'subject' && selectedSubject && (
+              <>
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                  <div className="lg:col-span-7">
+                    <TaskList selectedSubjectId={selectedSubject.id} />
+                  </div>
+
+                  <div className="lg:col-span-5">
+                    <PomodoroTimer />
+                  </div>
+                </div>
+
+                <NoteSearchWorkspace selectedSubjectId={selectedSubject.id} />
+              </>
+            )}
+
+            {activeView === 'notes' && <NoteSearchWorkspace selectedSubjectId={null} />}
+          </div>
+
+          <Dialog
+            open={isAddSubjectOpen}
+            onClose={() => setIsAddSubjectOpen(false)}
+            title="新增學習課程"
+            description="建立新的課程分類，方便管理該科目的任務與筆記。"
+          >
+            <form onSubmit={handleAddSubject} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                  課程名稱 *
+                </label>
+                <Input
+                  required
+                  placeholder="例如：線性代數、作業系統"
+                  value={newSubjectName}
+                  onChange={(e) => setNewSubjectName(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                  課程代碼 (選填)
+                </label>
+                <Input
+                  placeholder="例如：MATH204"
+                  value={newSubjectCode}
+                  onChange={(e) => setNewSubjectCode(e.target.value)}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold" style={{ color: 'var(--text-secondary)' }}>
+                  代表色標
+                </label>
+                <div className="flex items-center gap-3 pt-1">
+                  {['violet', 'sky', 'emerald', 'amber'].map((color) => (
+                    <button
+                      key={color}
+                      type="button"
+                      onClick={() => setNewSubjectColor(color)}
+                      className={`h-7 w-7 rounded-full border-[1.5px] transition-transform cursor-pointer ${
+                        newSubjectColor === color
+                          ? 'scale-110 ring-2 ring-offset-2 ring-[#F4A261]'
+                          : 'opacity-70'
+                      }`}
+                      style={{
+                        backgroundColor: SUBJECT_COLOR_DOT[color],
+                        borderColor: 'var(--border-subtle)',
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <Button type="button" variant="outline" onClick={() => setIsAddSubjectOpen(false)}>
+                  取消
+                </Button>
+                <Button type="submit" variant="primary">
+                  建立課程
+                </Button>
+              </div>
+            </form>
+          </Dialog>
+        </AppLayout>
+      );
+    }
+
+    function App() {
+      return (
+        <ThemeProvider>
+          <StudyFlowProvider>
+            <StudyFlowShell />
+          </StudyFlowProvider>
+        </ThemeProvider>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
